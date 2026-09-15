@@ -123,7 +123,7 @@ Proof.
   iCombine "N N'" gives %->%excl_auth_agree_L.
   iDestruct (var_e with "[$Hx $Hρ]") as %?.
   destruct (cont_to_stack k).
-  by rewrite /env_to_environ lookup_insert in H.
+  by rewrite /env_to_environ lookup_insert_eq in H.
 Qed.
 
 Lemma var_update : forall k x v v' s,
@@ -136,7 +136,7 @@ Proof.
   iCombine "N N'" gives %->%excl_auth_agree_L.
   iMod (var_update with "[$Hx $Hρ]") as "(? & $)"; iFrame.
   destruct (cont_to_stack k).
-  rewrite /set_var lookup_insert insert_insert; by iFrame.
+  rewrite /set_var lookup_insert_eq insert_insert_eq; by iFrame.
 Qed. 
 
 Lemma wp_expr_app E e Q k s : wp_expr E e Q -∗ stack_match k -∗
@@ -152,7 +152,7 @@ Proof.
   iIntros "(% & H) !>".
   iApply ("H" with "[//]").
   rewrite /stack_depth; destruct (cont_to_stack k).
-  by rewrite lookup_insert.
+  by rewrite lookup_insert_eq.
 Qed.
 
 Lemma stack_match_embed k (P : assert) : stack_match k -∗ P -∗ ⎡own γ (◯E k) ∗ P (stack_depth k)⎤.
@@ -507,7 +507,7 @@ Proof.
     by rewrite map_size_empty Qp.inv_1.
   - rewrite /stack_frac /=.
     replace (size _) with (length (params ++ locals)).
-    rewrite -app_length.
+    rewrite -length_app.
     iSplit.
     + rewrite Nat2Pos.inj_succ // Pplus_one_succ_l -pos_to_Qp_add.
       set (q := (1 + _)%Qp).
@@ -543,7 +543,7 @@ Proof.
   { apply excl_auth_update. }
   iModIntro.
   rewrite -!down1_sep -down1_objective; iFrame.
-  rewrite Hk (delete_insert _ _ s.1).
+  rewrite Hk (delete_insert_id _ _ s.1).
   by iPoseProof (stack_level_down with "Hl") as "$".
   { rewrite lookup_insert_ne //; eapply stack_depth_max; eauto. }
 Qed.
@@ -579,7 +579,7 @@ Proof.
   iIntros "(Hguard & H & N & Hframe)".
   rewrite bi.sep_emp.
   assert (length (func_params ++ func_locals) = length (vs ++ repeat (NumV 0) (length func_locals))) as Hlen'.
-  { rewrite !app_length repeat_length; f_equal.
+  { rewrite !length_app repeat_length; f_equal.
     rewrite -Hlen; by eapply Forall2_length. }
   rewrite split_stackframe //; iDestruct "Hframe" as "(Hret & Hframe)".
   rewrite embed_fupd; iModIntro.
@@ -598,7 +598,7 @@ Proof.
   rewrite -down1_sep down1_later.
   iMod (remove_frame with "[$S $N Hret Hframe]") as "(S & N)".
   { iCombine "Hret Hframe" as "H"; rewrite -split_stackframe //.
-    rewrite app_length //. }
+    rewrite length_app //. }
   iDestruct "Hpost" as "(Hx & Hpost)".
   iAssert (⇓ |==> stack_match c ∗ r ↦v v ∗ ⎡state_ctx (<[r:=v]> σ1.1, σ0.2)⎤)%I
     with "[S Hx N]" as "H'".
@@ -677,7 +677,7 @@ Proof.
   intros; iIntros.
   iMod (gen_heap_init σ) as (?) "[Hh _]".
   iMod (env_init ∅) as (?) "(He & _)".
-  iMod (own_alloc) as (?) "H"; first apply (excl_auth_valid Kstop); iDestruct "H" as "(? & N)".
+  iMod (own_alloc(A := excl_authR cont)) as (?) "H"; first apply (excl_auth_valid Kstop); iDestruct "H" as "(? & N)".
   set HI := Build_impGS _ _ _ _ _ _ γ.
   iExists (λ σ _, state_ctx σ), (λ _, True%I).
   rewrite /state_ctx /=; iFrame.

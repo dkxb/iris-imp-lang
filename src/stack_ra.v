@@ -175,7 +175,7 @@ Proof.
     iApply stack_frag_split.
     { apply map_disjoint_singleton_l_2.
       rewrite not_elem_of_list_to_map_1 //.
-      intros ((?, ?) & ? & ?%elem_of_zip_l)%elem_of_list_fmap_2; simpl in *; congruence. }
+      intros ((?, ?) & ? & ?%elem_of_zip_l)%list_elem_of_fmap; simpl in *; congruence. }
     rewrite -insert_union_singleton_l.
     replace (pos_to_Qp (Pos.of_nat (S (length lt)))) with (1 + pos_to_Qp (Pos.of_nat (length lt)))%Qp.
     rewrite Qp.mul_add_distr_r Qp.mul_1_l //.
@@ -187,7 +187,7 @@ Definition alloc_vars r n (ρ : env_state) := <[n := r]>ρ.
 
 Lemma env_to_environ_alloc : forall r n ρ, env_to_environ (alloc_vars r n ρ) n = r.
 Proof.
-  intros; rewrite /env_to_environ /alloc_vars lookup_insert //.
+  intros; rewrite /env_to_environ /alloc_vars lookup_insert_eq //.
 Qed.
 
 Lemma env_alloc : forall ρ n r, ρ !! n = None →

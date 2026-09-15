@@ -100,7 +100,7 @@ Proof.
   iIntros "((N & <-) & Hx & _ & Hρ & N')".
   iCombine "N N'" gives %->%excl_auth_agree_L.
   iDestruct (var_e with "[$Hx $Hρ]") as %?.
-  by rewrite /env_to_environ lookup_insert in H.
+  by rewrite /env_to_environ lookup_insert_eq in H.
 Qed.
 
 Lemma var_update : forall n x v v' s,
@@ -113,7 +113,7 @@ Proof.
   iIntros "((N & %H) & Hx & $ & Hρ & N')"; hnf in H; subst.
   iCombine "N N'" gives %<-%excl_auth_agree_L.
   iMod (var_update with "[$Hx $Hρ]") as "(? & $)".
-  rewrite /set_var lookup_insert insert_insert; by iFrame.
+  rewrite /set_var lookup_insert_eq insert_insert_eq; by iFrame.
 Qed.
 
 Lemma state_level_elim s n : state_ctx s -∗ own γ (◯E n) -∗ ⌜n = stack_depth s.(k)⌝.
@@ -172,7 +172,7 @@ Proof.
   iFrame; iFrame "#".
   iStopProof; split => ?; rewrite /stack_level; monPred.unseal; rewrite monPred_at_intuitionistically.
   iIntros "(% & H)"; iApply ("H" with "[//]").
-  by rewrite lookup_insert.
+  by rewrite lookup_insert_eq.
 Qed.
 
 Lemma stack_top_embed n (P : assert) : stack_top n -∗ P -∗ ⎡own γ (◯E n) ∗ P n⎤.
@@ -284,7 +284,7 @@ Proof.
     by rewrite map_size_empty Qp.inv_1.
   - rewrite /stack_frac /=.
     replace (size _) with (length (params ++ locals)).
-    rewrite -app_length.
+    rewrite -length_app.
     iSplit.
     + rewrite Nat2Pos.inj_succ // Pplus_one_succ_l -pos_to_Qp_add.
       set (q := (1 + _)%Qp).
@@ -322,7 +322,7 @@ Proof.
   rewrite -!down1_sep -down1_objective; iFrame.
   iPoseProof (stack_level_down with "Hl") as "$".
   iClear "#"; iStopProof; do 2 f_equiv.
-  apply (delete_insert _ _ s.(ρ)).
+  apply (delete_insert_id _ _ s.(ρ)).
   rewrite lookup_insert_ne //; eapply stack_depth_max; eauto.
 Qed.
 
@@ -364,7 +364,7 @@ Proof.
   { rewrite /stack_match /stack_depth /=. destruct (make_stack k); iDestruct "Hstack" as "($ & _)". }
   iApply (stack_match_embed with "Hstack").*)
   assert (length (func_params ++ func_locals) = length (vs ++ repeat (NumV 0) (length func_locals))).
-  { rewrite !app_length repeat_length; f_equal.
+  { rewrite !length_app repeat_length; f_equal.
     rewrite -Hlen; by eapply Forall2_length. }
   iPoseProof (bi.equiv_entails_1_1 with "[Hframe]") as "Hframe"; first by apply split_stackframe.
   { iFrame; eauto. }
@@ -398,7 +398,7 @@ Proof.
     iAssert (stack_retainer (Func func_params func_locals func_body func_ret) (S x1)) with "[Hret]" as "Hret".
     { rewrite /stack_retainer /stack_level; monPred.unseal; by iFrame. }
     iCombine "Hret Hframe" as "H".
-    rewrite -monPred_at_sep monPred_in_equiv; last by symmetry; apply split_stackframe; rewrite ?app_length.
+    rewrite -monPred_at_sep monPred_in_equiv; last by symmetry; apply split_stackframe; rewrite ?length_app.
     monPred.unseal; iDestruct "H" as (?) "(_ & $)".
     rewrite Hk; iFrame.
     rewrite /stack_top /stack_level; monPred.unseal; by iFrame. }
@@ -527,7 +527,7 @@ Proof.
   intros; iIntros.
   iMod (gen_heap_init σ) as (?) "[Hh _]".
   iMod (env_init ∅) as (?) "(He & _)".
-  iMod (own_alloc) as (?) "H"; first apply (excl_auth_valid O); iDestruct "H" as "(? & N)".
+  iMod (own_alloc(A := excl_authR nat)) as (?) "H"; first apply (excl_auth_valid O); iDestruct "H" as "(? & N)".
   set HI := Build_impGS _ _ _ _ _ _ γ.
   iExists (λ σ _, state_ctx σ), (λ _, True%I).
   rewrite /state_ctx /=; iFrame.

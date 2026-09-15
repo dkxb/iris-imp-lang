@@ -1,5 +1,5 @@
 From iris.proofmode Require Import coq_tactics reduction spec_patterns.
-From iris.proofmode Require Export tactics.
+From iris.proofmode Require Export proofmode.
 From iris_imp_lang Require Import class_instances lifting_expr.
 From iris_imp_lang.imp_plus Require Import lang lifting.
 

@@ -36,6 +36,7 @@ Inductive expr :=
   | UnOp (op : un_op) (e : expr)
 .
 
+Declare Scope expr_scope.
 Bind Scope expr_scope with expr.
 
 (** Equality and other typeclass stuff *)

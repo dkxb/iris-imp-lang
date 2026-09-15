@@ -90,7 +90,7 @@ Section spec.
     intros.
     set (foldr Z.min h t) as m.
     assert (m ∈ pos_elems l). { rewrite H. apply foldr_Z_min_in_list. }
-    rewrite elem_of_list_filter in H0. easy.
+    rewrite list_elem_of_filter in H0. easy.
   Qed.
 
   Lemma compute_min_positive_cons x l :

@@ -61,23 +61,23 @@ Notation "s1 ;; s2" := (Sseq s1%S s2%S)
 Notation break := Sbreak.
 Notation continue := Scontinue.
 
-Notation "'fn'  <{ ( ) s }> " := (Func [] [] s%S)
+Notation "'fn' <{ ( ) s }> " := (Func [] [] s%S)
   (at level 200, s at level 200,
   format "'fn'  <{ ( ) '/  ' s '/' }> ") : func_scope.
-Notation "'fn'  <{ ( a ) s }> " := (Func [] [a%binder] s%S)
+Notation "'fn' <{ ( a ) s }> " := (Func [] [a%binder] s%S)
   (at level 200, a at level 1, s at level 200,
   format "'fn'  <{ ( a ) '/  ' s '/' }> ") : func_scope.
-Notation "'fn'  <{ ( a b .. c ) s }> " := (Func []
+Notation "'fn' <{ ( a b .. c ) s }> " := (Func []
   (cons a%binder (cons b%binder .. (cons c%binder nil) ..)) s%S)
   (at level 200, a,b,c at level 1, s at level 200,
   format "'fn'  <{ ( a  b  ..  c ) '/  ' s '/' }> ") : func_scope.
-Notation "'fn'  x  <{ ( ) s }> " := (Func [x%binder] [] s%S)
+Notation "'fn' x <{ ( ) s }> " := (Func [x%binder] [] s%S)
   (at level 200, x at level 1, s at level 200,
   format "'fn'  x  <{ ( ) '/  ' s '/' }> ") : func_scope.
 Notation "'fn' x <{ ( a ) s }> " := (Func [x%binder] [a%binder] s%S)
   (at level 200, x,a at level 1, s at level 200,
   format "'fn'  x  <{ ( a ) '/  ' s '/' }> ") : func_scope.
-Notation "'fn'  x <{ ( a b .. c ) s }> " := (Func [x%binder]
+Notation "'fn' x <{ ( a b .. c ) s }> " := (Func [x%binder]
   (cons a%binder (cons b%binder .. (cons c%binder nil) ..)) s%S)
   (at level 200, x,a,b,c at level 1, s at level 200,
   format "'fn'  x  <{ ( a  b  ..  c ) '/  ' s '/' }> ") : func_scope.

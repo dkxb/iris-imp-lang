@@ -24,7 +24,9 @@ Inductive stmt :=
 Inductive func :=
   | Func (func_params : list string) (func_locals : list string) (func_body : stmt) (func_ret : expr).
 
+Declare Scope stmt_scope.
 Bind Scope stmt_scope with stmt.
+Declare Scope func_scope.
 Bind Scope func_scope with func.
 
 (** Equality and other typeclass stuff *)

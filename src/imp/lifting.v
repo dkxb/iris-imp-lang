@@ -2,20 +2,20 @@
 From iris.algebra.lib Require Import excl_auth.
 From iris.base_logic Require Import gen_heap.
 From iris.program_logic Require Import weakestpre adequacy.
-From iris_imp_lang Require Import lifting_expr.
+From iris_imp_lang Require Import lifting_expr class_instances.
 From iris_imp_lang.imp Require Import notation.
 From RecordUpdate Require Import RecordSet.
 Import RecordSetNotations.
 
-Definition to_val s := match s with skip => Some tt | _ => None end.
+Definition to_val (s : stmt * stack) := match s with (skip, []) => Some tt | _ => None end.
 
-Lemma implang_mixin F : LanguageMixin(observation := Empty_set) (λ _, skip) to_val
-    (λ s σ obs s' σ' es, obs = [] ∧ es = [] ∧ step F s σ s' σ').
+Lemma implang_mixin F : LanguageMixin(observation := Empty_set) (λ _, (skip, [])) to_val
+    (λ s σ obs s' σ' es, obs = [] ∧ es = [] ∧ step F s.1 (Build_state σ.1 σ.2 s.2) s'.1 (Build_state σ'.1 σ'.2 s'.2)).
 Proof.
   split.
   - by intros [].
-  - by destruct e; inversion 1.
-  - by intros ?????? (? & ? & H); inv H.
+  - by destruct e as [[] []]; inversion 1.
+  - by intros (?,?)??(?,?)?? (? & ? & H); inv H; simpl in *; subst.
 Qed.
 
 Lemma eval_expr_det e r m v1 : eval_expr e r m v1 → forall v2, eval_expr e r m v2 →
@@ -30,11 +30,13 @@ Qed.
 Ltac expr_det := match goal with H1 : eval_expr' ?a ?b ?v1, H2 : eval_expr' ?a ?b ?v2 |- _ =>
   let H := fresh "Heq" in pose proof (eval_expr_det _ _ _ _ H1 _ H2) as H; clear H2; inv H end.
 
+Canonical Structure stackO := leibnizO stack.
+
 Class impGS hlc Σ :=
   { impGS_gen_heapGS :: gen_heapGS loc val Σ;
     impGS_envGS :: envGS val Σ;
     impGS_invGS :: invGS_gen hlc Σ;
-    impGS_stackGS :: inG Σ (excl_authR nat);
+    impGS_stackGS :: inG Σ (excl_authR stack);
     impGS_stack_gname : gname
   }.
 
@@ -56,9 +58,8 @@ Fixpoint make_stack (k : stack) : env_state * nat :=
 
 Definition stack_depth k := snd (make_stack k).
 
-Definition state_ctx (s : state) := (gen_heap_interp s.(m) ∗
-  let '(ρ0, n) := make_stack s.(k) in
-    env_auth (<[n := s.(ρ)]>ρ0) ∗ own γ (●E n))%I.
+Definition state_ctx s := (gen_heap_interp s.2 ∗
+  ∃ k, env_auth (let '(ρ0, n) := make_stack k in <[n := s.1]>ρ0) ∗ own γ (●E k))%I.
 
 Global Instance implang_irisG : irisGS_gen hlc imp_lang Σ := {
   iris_invGS := _;
@@ -68,114 +69,115 @@ Global Instance implang_irisG : irisGS_gen hlc imp_lang Σ := {
   state_interp_mono _ _ _ _ := fupd_intro _ _;
 }.
 
-Definition stack_top n := (⎡own γ (◯E n)⎤ ∗ stack_level n)%I.
+Definition stack_match k := (⎡own γ (◯E k)⎤ ∗ stack_level (stack_depth k))%I.
 
-Definition wp E s (Q : assert) : assert := (∀ n, stack_top n -∗
-  ⎡wp NotStuck E s (λ _, ∃ n', own γ (◯E n') ∗ Q n')⎤)%I.
+Definition wp_sk E s k (Q : assert) := (stack_match k -∗
+  ⎡wp NotStuck E (s, k) (λ _, ∃ k', own γ (◯E k') ∗ Q (stack_depth k'))⎤)%I.
 
-Lemma wp_mono E s P Q : <obj> (P -∗ Q) ⊢ wp E s P -∗ wp E s Q.
+Definition wp E s Q := (∀ k s' R, (Q -∗ ▷ wp_sk E s' k R) -∗ wp_sk E (Sseq s s') k R)%I.
+
+Lemma wpi_skip s k E R : ▷ WP (s, k) @ E {{ R }} ⊢ WP (Sseq Sskip s, k) @ E {{ R }}.
 Proof.
-  iIntros "HPQ H" (?) "N".
-  iSpecialize ("H" with "N").
-  iApply (wp_wand with "H").
-  iIntros (_) "(% & $ & ?)".
-  iStopProof; split => ?; monPred.unseal.
-  iIntros "(HPQ & H)"; by iApply "HPQ".
+  iIntros "?"; rewrite (wp_unfold _ _ (Sseq _ _, _)) /wp_pre /=.
+  iIntros.
+  iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
+  iSplit.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done.
+    simpl; apply SeqS2. }
+  iIntros ((?, ?) ?? (-> & -> & Hstep)) "_ !> !> !>"; simpl in *; inv Hstep.
+  { inv H5. }
+  destruct σ1, σ2; simpl in *; subst; by iFrame.
 Qed.
 
 Lemma wp_skip E R : R ⊢ wp E skip R.
 Proof.
-  iIntros "R" (?) "(N & L)".
-  rewrite /wp wp_unfold /wp_pre /=.
-  rewrite embed_fupd; iModIntro; iFrame.
-  by iApply (stack_level_embed with "L").
+  iIntros "R" (???) "Hguard H".
+  iSpecialize ("Hguard" with "[$]").
+  iApply wpi_skip; iNext.
+  by iApply "Hguard".
 Qed.
 
-Lemma var_e : forall n x v s,
-  stack_top n ∗ x ↦v v ∗ ⎡state_ctx s⎤ ⊢ ⌜s.(ρ) !! x = Some v⌝.
+Lemma var_e : forall k x v s,
+  stack_match k ∗ x ↦v v ∗ ⎡state_ctx s⎤ ⊢ ⌜s.1 !! x = Some v⌝.
 Proof.
-  intros; rewrite /state_ctx /stack_top /stack_level.
-  destruct (make_stack _) eqn: Hk.
+  intros; rewrite /state_ctx /stack_match /stack_level /stack_depth.
   split => ?; monPred.unseal.
-  iIntros "((N & <-) & Hx & _ & Hρ & N')".
+  iIntros "((N & <-) & Hx & _ & %k' & Hρ & N')".
   iCombine "N N'" gives %->%excl_auth_agree_L.
   iDestruct (var_e with "[$Hx $Hρ]") as %?.
+  destruct (make_stack k).
   by rewrite /env_to_environ lookup_insert_eq in H.
 Qed.
 
-Lemma var_update : forall n x v v' s,
-  stack_top n ∗ x ↦v v ∗ ⎡state_ctx s⎤ ⊢
-  |==> stack_top n ∗ x ↦v v' ∗ ⎡state_ctx (s <| ρ ::= <[x := v']> |>)⎤.
+Lemma var_update : forall k x v v' s,
+  stack_match k ∗ x ↦v v ∗ ⎡state_ctx s⎤ ⊢
+  |==> stack_match k ∗ x ↦v v' ∗ ⎡state_ctx (<[x := v']> s.1, s.2)⎤.
 Proof.
-  intros; rewrite /state_ctx /stack_top /stack_level.
-  destruct (make_stack _) eqn: Hk.
+  intros; rewrite /state_ctx /stack_match /stack_level /stack_depth.
   split => ?; monPred.unseal.
-  iIntros "((N & %H) & Hx & $ & Hρ & N')"; hnf in H; subst.
-  iCombine "N N'" gives %<-%excl_auth_agree_L.
-  iMod (var_update with "[$Hx $Hρ]") as "(? & $)".
+  iIntros "((N & %H) & Hx & $ & % & Hρ & N')"; hnf in H; subst.
+  iCombine "N N'" gives %->%excl_auth_agree_L.
+  iMod (var_update with "[$Hx $Hρ]") as "(? & $)"; iFrame.
+  destruct (make_stack k).
   rewrite /set_var lookup_insert_eq insert_insert_eq; by iFrame.
 Qed.
 
-Lemma state_level_elim s n : state_ctx s -∗ own γ (◯E n) -∗ ⌜n = stack_depth s.(k)⌝.
+Lemma stack_match_update (σ : _ * _) k k' : make_stack k' = make_stack k →
+  ⎡state_ctx σ⎤ ∗ stack_match k ==∗ ⎡state_ctx σ⎤ ∗ stack_match k'.
 Proof.
-  rewrite /state_ctx /stack_depth.
-  destruct (make_stack _).
-  iIntros "(_ & _ & Ha) Hb".
-  by iCombine "Ha Hb" gives %->%excl_auth_agree_L.
+  intros; iIntros "(($ & % & ? & N') & (N & ?))".
+  iDestruct (own_valid_2 with "N' N") as %->%excl_auth_agree_L.
+  iMod (own_update_2 with "N' N") as "($ & $)"; first apply excl_auth_update.
+  rewrite /stack_depth H; by iFrame.
+Qed.
+
+Lemma wpi_seq_assoc E s1 s2 s3 k Q : WP (Sseq s1 (Sseq s2 s3), k) @ E {{ Q }} ⊢
+  WP (Sseq (Sseq s1 s2) s3, k) @ E {{ Q }}.
+Proof.
+  iLöb as "IH" forall (s1 k).
+  rewrite !wp_unfold /wp_pre /=.
+  iIntros "H" (?????) "S".
+  iMod ("H" $! _ O [] [] O with "S") as "(% & H)".
+  iModIntro; iSplit.
+  { iPureIntro. destruct H as (? & (?, ?) & ? & ? & ? & ? & H); simpl in H; inv H.
+    * eexists _, (_, _), _, _; split; first done; split; first done. by do 2 apply SeqS1.
+    * eexists _, (_, _), _, _; split; first done; split; first done; simpl. apply SeqS1, SeqS2. }
+  iIntros ((?, ?) (?, ?) ? (-> & -> & Hstep)).
+  simpl in Hstep; apply seq_assoc_inv in Hstep as [(? & ? & [=]) | (? & ? & ?)]; subst.
+  * iApply "H"; iPureIntro.
+    split; first done; split; first done; apply SeqS2.
+  * iIntros "L"; iMod ("H" $! (_, _) (_, _) with "[%] L") as "H".
+    { split; first done; split; first done; by apply SeqS1. }
+    iIntros "!> !> !>".
+    iMod "H" as ">($ & H & $)".
+    by iApply "IH".
 Qed.
 
 Lemma wp_seq E s1 s2 Q : wp E s1 (▷ wp E s2 Q) ⊢ wp E (Sseq s1 s2) Q.
 Proof.
-  split => n; rewrite /wp /stack_top /stack_level; monPred.unseal.
-  iIntros "H" (?? <-) "(N & ->)".
-  iSpecialize ("H" with "[//] [$N //]").
-  clear.
-  iLöb as "IH" forall (s1 s2 Q).
-  rewrite wp_unfold (wp_unfold _ _ (s1;; s2)%S) /wp_pre /=.
-  iIntros (?????) "S".
-  destruct (to_val s1) eqn: Hs1.
-  - destruct s1; inv Hs1.
-    iMod "H" as (?) "(N & H)".
-    iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
-    iSplit.
-    { iPureIntro. eexists _, _, _, _; split; first done; split; first done.
-      apply SeqS2. }
-    iIntros (??? (-> & -> & H)); inv H.
-    { inv H6. }
-    iDestruct (state_level_elim with "S N") as %->; iFrame.
-    iIntros "_ !> !> !>".
-    iMod "Hclose".
-    iModIntro; iSplit => //.
-    by iApply ("H" with "[//] [$N //]").
-  - iDestruct ("H" $! _ O [] [] O with "[$]") as ">(%Hred & H)".
-    iModIntro; iSplit.
-    { iPureIntro; destruct Hred as (? & ? & ? & ? & -> & -> & H).
-      eexists _, _, _, _; split; first done; split; first done.
-      by constructor. }
-    iIntros (??? (-> & -> & H)) "?".
-    inv H.
-    iMod ("H" with "[//] [$]") as "H".
-    iIntros "!> !> !>".
-    iMod "H"; iMod "H" as "($ & H & $)".
-    by iApply "IH".
+  rewrite {1 3}/wp.
+  iIntros "H %%% Hguard Hk".
+  iApply wpi_seq_assoc; iApply ("H" with "[Hguard] Hk").
+  iIntros "H !> Hk"; by iApply ("H" with "Hguard").
 Qed.
 
-Lemma wp_expr_app E e Q n s : wp_expr E e Q -∗ stack_top n -∗
-  ⎡state_ctx s⎤ ={E}=∗ ∃ v, ⌜eval_expr e s.(ρ) s.(m) v⌝ ∗ stack_top n ∗
+Lemma wp_expr_app E e Q k s : wp_expr E e Q -∗ stack_match k -∗
+  ⎡state_ctx s⎤ ={E}=∗ ∃ v, ⌜eval_expr e s.1 s.2 v⌝ ∗ stack_match k ∗
   ⎡state_ctx s⎤ ∗ Q v.
 Proof.
   rewrite /state_ctx; wp_expr.unseal.
-  iIntros "H (N & #L) (Hσ & Hρ)".
-  destruct (make_stack _) eqn: Hstack; iDestruct "Hρ" as "(Hρ & N')".
+  iIntros "H (N & #L) (Hσ & % & Hρ & N')".
   iMod ("H" with "[$Hσ $Hρ]") as (?) "(He & ($ & $) & HQ)".
   iCombine "N N'" gives %->%excl_auth_agree_L.
   iFrame; iFrame "#".
   iStopProof; split => ?; rewrite /stack_level; monPred.unseal; rewrite monPred_at_intuitionistically.
-  iIntros "(% & H)"; iApply ("H" with "[//]").
+  iIntros "(% & H) !>".
+  iApply ("H" with "[//]").
+  rewrite /stack_depth; destruct (make_stack k).
   by rewrite lookup_insert_eq.
 Qed.
 
-Lemma stack_top_embed n (P : assert) : stack_top n -∗ P -∗ ⎡own γ (◯E n) ∗ P n⎤.
+Lemma stack_match_embed k (P : assert) : stack_match k -∗ P -∗ ⎡own γ (◯E k) ∗ P (stack_depth k)⎤.
 Proof.
   iIntros "($ & #L) P". by iApply stack_level_embed.
 Qed.
@@ -183,25 +185,25 @@ Qed.
 Lemma wp_assign E x e Q : wp_expr E e (λ v, (∃ v0, x ↦v v0) ∗
   ▷ (x ↦v v -∗ Q)) ⊢ wp E (Sassign x e) Q.
 Proof.
-  iIntros "H" (?) "N".
-  rewrite /wp wp_unfold /wp_pre /=.
-  iIntros (?????) "S".
+  iIntros "H %%% Hguard".
+  rewrite {2}/wp_sk wp_unfold /wp_pre /=.
+  iIntros "N" (?????) "S".
   iMod (wp_expr_app with "H N S") as (? He) "(N & S & (% & Hx) & Hpost)".
-  rewrite embed_fupd.
-  iApply fupd_mask_intro; first set_solver; iIntros "Hclose"; iSplit.
-  { iPureIntro; eexists _, _, _, _; split; first done; split; first done; by constructor. }
-  iIntros (??? (-> & -> & H)) "?".
-  inv H.
+  rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
+  iDestruct (var_e with "[$N $Hx $S]") as %Hx.
+  iSplit.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done; by do 2 constructor. }
+  iIntros ((?,?)(?,?)? (-> & -> & H)); inv H.
+  inv H6; simpl in *; subst.
   eapply eval_expr_det in He; last done; subst.
-  rewrite embed_fupd; iModIntro; iNext.
-  rewrite embed_fupd; iModIntro.
-  iDestruct (var_e with "[$Hx $S $N]") as %?.
-  iMod (var_update with "[$Hx $S $N]") as "(N & ? & $)".
-  iMod "Hclose".
-  rewrite /= bi.sep_emp wp_unfold /wp_pre /=.
-  do 2 (rewrite embed_fupd; iModIntro).
-  iPoseProof (stack_top_embed with "N [-]") as "($ & H)"; last done.
-  by iApply "Hpost".
+  iIntros "?".
+  rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro.
+  iMod (var_update with "[$N $Hx $S]") as "(N & Hx & $)".
+  iMod "Hclose"; rewrite embed_fupd; iModIntro.
+  rewrite bi.sep_emp; iApply wpi_skip.
+  iSpecialize ("Hguard" with "[-N]").
+  { by iApply "Hpost". }
+  iNext; by iApply "Hguard".
 Qed.
 
 Definition get_params f := let 'Func params _ _ _ := f in params.
@@ -214,7 +216,8 @@ Definition stack_size f := let 'Func params locals _ _ := f in
 
 Definition stack_frac f := (/ pos_to_Qp (Pos.of_nat (1 + stack_size f)))%Qp.
 
-Definition stack_retainer f := (∃ n, stack_level (S n) ∗ ⎡stack_frag (S n) (stack_frac f) (stack_frac f) ∅⎤)%I.
+Definition stack_retainer f := assert_of (λ n,
+  stack_frag n (stack_frac f) (stack_frac f) ∅).
 
 Definition stackframe f vs := ([∗ list] x;v ∈ (get_params f ++ get_locals f);vs, points_to_var x v)%I.
 
@@ -223,8 +226,8 @@ Definition call_assert E f vs x R := (⇑ (stack_retainer f -∗ stackframe f vs
     (∃ vs, ⌜stack_size f = length vs⌝ ∧ stackframe f vs) ∗
     ⇓ ((∃ v, points_to_var x v) ∗ ▷ (points_to_var x v -∗ R))))))%I.
 
-Lemma wp_exprs_app E es Q n s : wp_exprs E es Q -∗ stack_top n -∗ ⎡state_ctx s⎤ ={E}=∗
-  ∃ vs, ⌜eval_exprs' es s vs⌝ ∗ stack_top n ∗ ⎡state_ctx s⎤ ∗ Q vs.
+Lemma wp_exprs_app E es Q s k : wp_exprs E es Q -∗ stack_match k -∗ ⎡state_ctx s⎤ ={E}=∗
+  ∃ vs, ⌜eval_exprs' es (Build_state s.1 s.2 k) vs⌝ ∗ stack_match k ∗ ⎡state_ctx s⎤ ∗ Q vs.
 Proof.
   iIntros "Hes N S"; iInduction es as [|e es] "IH" forall (Q); simpl.
   - iFrame. iPureIntro; constructor.
@@ -233,7 +236,8 @@ Proof.
     iPureIntro; by constructor.
 Qed.
 
-Lemma stack_depth_max : forall k ρ n, make_stack k = (ρ, n) → ∀ m, n ≤ m → ρ !! m = None.
+Lemma stack_depth_max : forall k ρ n,
+  make_stack k = (ρ, n) → ∀ m, (n ≤ m)%nat → ρ !! m = None.
 Proof.
   induction k; simpl; try done.
   - inversion 1; intros; by rewrite lookup_empty.
@@ -242,19 +246,19 @@ Proof.
     eapply IHk; eauto; lia.
 Qed.
 
-Lemma add_frame s n xs vs : ⎡state_ctx s⎤ ∗ stack_top n ⊢
-  |==> ⎡state_ctx (s <| ρ := bind_vars xs vs |> <| k:= s.(ρ) :: s.(k) |>)⎤ ∗ ⇑ (stack_top (S n) ∗
+Lemma add_frame s k xs vs : ⎡state_ctx s⎤ ∗ stack_match k ⊢
+  |==> ⎡state_ctx (bind_vars xs vs, s.2)⎤ ∗ ⇑ (stack_match (s.1 :: k) ∗
     assert_of (λ n, stack_frag n (/ pos_to_Qp (Pos.of_nat (1 + size (bind_vars xs vs))))%Qp 1%Qp (bind_vars xs vs))).
 Proof.
-  intros; rewrite /state_ctx /stack_top /=.
-  iIntros "((Hσ & Hρ) & N & #L)".
-  destruct (make_stack _) eqn: Hstack; iDestruct "Hρ" as "(Hρ & N')".
+  intros; rewrite /state_ctx /stack_match /=.
+  iIntros "((Hσ & % & Hρ & N') & N & #L)".
   iCombine "N N'" gives %->%excl_auth_agree_L.
-  iMod (state_interp_alloc_frame _ _ (S n) with "[$Hσ $Hρ]") as "(($ & $) & ?)".
+  rewrite /stack_depth; destruct (make_stack k) eqn: Hk.
+  iMod (own_update_2 with "N' N") as "($ & ?)"; first by apply (excl_auth_update _ _ (s.1 :: k)).
+  iMod (state_interp_alloc_frame _ _ (S n) with "[$Hσ $Hρ]") as "(($ & ?) & ?)".
   { rewrite lookup_insert_ne //.
     eapply stack_depth_max; eauto. }
-  iMod (own_update_2 with "N' N") as "($ & N)".
-  { apply excl_auth_update. }
+  rewrite /= Hk; iFrame.
   iModIntro.
   rewrite -!up1_sep -up1_objective; iFrame.
   iSplit; first by iApply stack_level_up.
@@ -262,22 +266,13 @@ Proof.
   iIntros "(<- & $)".
 Qed.
 
-Lemma pure_sep_equiv P (Q R : iProp Σ) : (P → (Q ⊣⊢ R)) → ⌜P⌝ ∗ Q ⊣⊢ ⌜P⌝ ∗ R.
-Proof.
-  intros; iSplit; iIntros "(% & ?)"; iSplit => //.
-  - rewrite H //.
-  - rewrite -H //.
-Qed.
-
-Lemma split_stackframe params locals body e vs :
+Lemma split_stackframe params locals body ret vs :
   length (params ++ locals) = length vs → NoDup (params ++ locals) →
   let r' := bind_vars (params ++ locals) vs in
-  (∃ n, stack_level (S n) ∗ assert_of (λ n, stack_frag n (/ pos_to_Qp (Pos.of_nat (1 + size r')))%Qp 1%Qp r')) ⊣⊢
-  stack_retainer (Func params locals body e) ∗ stackframe (Func params locals body e) vs.
+  assert_of (λ n, stack_frag n (/ pos_to_Qp (Pos.of_nat (1 + size r')))%Qp 1%Qp r') ⊣⊢
+  stack_retainer (Func params locals body ret) ∗ stackframe (Func params locals body ret) vs.
 Proof.
-  split => n /=; rewrite /stack_retainer /stackframe /stack_level; monPred.unseal.
-  rewrite bi.sep_exist_r; do 2 f_equiv.
-  rewrite -assoc; apply pure_sep_equiv; intros [=]; subst.
+  split => n /=; rewrite /stack_retainer /stackframe; monPred.unseal.
   rewrite monPred_at_big_sepL2 vars_equiv //.
   case_decide.
   - destruct params; last done; destruct locals; last done; rewrite /bind_vars /stack_frac /= bi.sep_emp.
@@ -306,24 +301,23 @@ Proof.
       rewrite length_zip_with_l_eq //.
 Qed.
 
-Lemma remove_frame s r0 k0 n q r' : s.(k) = r0 :: k0 →
-  ⎡state_ctx s⎤ ∗ stack_top (S n) ∗ assert_of (λ n, stack_frag n q 1%Qp r') ⊢
-  |==> ⎡state_ctx (s <| ρ := r0 |> <| k := k0 |>)⎤ ∗ ⇓ stack_top n.
+Lemma remove_frame s r0 k q r' :
+  ⎡state_ctx s⎤ ∗ stack_match (r0 :: k) ∗ assert_of (λ n, stack_frag n q 1%Qp r') ⊢
+  |==> ⎡state_ctx (r0, s.2)⎤ ∗ ⇓ stack_match k.
 Proof.
-  intros; rewrite /state_ctx /stack_top H /=.
-  destruct (make_stack _) eqn: Hk.
-  iIntros "((Hσ & Hρ & N') & (N & #Hl) & H)".
+  intros; rewrite /state_ctx /stack_match /=.
+  iIntros "((Hσ & % & Hρ & N') & (N & #Hl) & H)".
   iCombine "N N'" gives %[=]%excl_auth_agree_L; subst.
+  rewrite /stack_depth /=; destruct (make_stack k) eqn: Hk.
   iMod (state_interp_dealloc_frame _ _ (S n) with "[$Hσ $Hρ H]") as "($ & ?)".
   { iApply (stack_level_embed with "Hl H"). }
   iMod (own_update_2 with "N' N") as "($ & N)".
   { apply excl_auth_update. }
   iModIntro.
   rewrite -!down1_sep -down1_objective; iFrame.
-  iPoseProof (stack_level_down with "Hl") as "$".
-  iClear "#"; iStopProof; do 2 f_equiv.
-  apply (delete_insert_id _ _ s.(ρ)).
-  rewrite lookup_insert_ne //; eapply stack_depth_max; eauto.
+  rewrite Hk (delete_insert_id _ _ s.1).
+  by iPoseProof (stack_level_down with "Hl") as "$".
+  { rewrite lookup_insert_ne //; eapply stack_depth_max; eauto. }
 Qed.
 
 Lemma eval_exprs_det e s v1 : eval_exprs' e s v1 → forall v2, eval_exprs' e s v2 →
@@ -344,168 +338,153 @@ Lemma wp_call E x f es Q : wp_exprs E es (λ vs, ∃ fd, ⌜F !! f = Some fd ∧
   ▷ call_assert E fd (vs ++ repeat (NumV 0) (length (get_locals fd))) x Q) ⊢
   wp E (Scall x f es) Q.
 Proof.
-  iIntros "H" (?) "N".
+  iIntros "H %%% Hguard N".
   rewrite wp_unfold /wp_pre /=.
   iIntros (?????) "S".
   iMod (wp_exprs_app with "H N S") as (? Hes) "(N & S & %fd & (%Hf & %Hlen & %Hnodup) & H)".
   destruct fd; simpl in *.
-  rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose"; iSplit.
-  { iPureIntro. eexists _, _, _, _; split; first done; split; first done; by constructor. }
-  iIntros (??? (-> & -> & H)) "?"; inv H.
+  rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
+  iSplit.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done; by repeat econstructor. }
+  iIntros ((?,?)(?,?)? (-> & -> & H)) "?"; inv H; simpl in *.
+  inv H6.
   eapply eval_exprs_det in Hes; last done; subst.
   rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro.
   iMod (add_frame with "[$S $N]") as "($ & N)".
-  rewrite embed_fupd; iMod "Hclose" as "_"; iModIntro; simpl.
+  iMod "Hclose" as "_".
   iApply up1_obj_elim; iApply up1_mono; last first.
-  { rewrite /call_assert.
-    iCombine "H N" as "H"; rewrite !up1_sep; iApply "H". }
-  iIntros "(H & (N & #L) & Hframe)".
-  (*iAssert (stack_level (S (stack_depth k))) with "[Hstack]" as "#Hl".
-  { rewrite /stack_match /stack_depth /=. destruct (make_stack k); iDestruct "Hstack" as "($ & _)". }
-  iApply (stack_match_embed with "Hstack").*)
-  assert (length (func_params ++ func_locals) = length (vs ++ repeat (NumV 0) (length func_locals))).
+  { rewrite -(up1_down1 (_ -∗ _)%I) /call_assert.
+    iCombine "Hguard H N" as "H"; rewrite !up1_sep; iApply "H". }
+  iIntros "(Hguard & H & N & Hframe)".
+  rewrite bi.sep_emp.
+  assert (length (func_params ++ func_locals) = length (vs ++ repeat (NumV 0) (length func_locals))) as Hlen'.
   { rewrite !length_app repeat_length; f_equal.
     rewrite -Hlen; by eapply Forall2_length. }
-  iPoseProof (bi.equiv_entails_1_1 with "[Hframe]") as "Hframe"; first by apply split_stackframe.
-  { iFrame; eauto. }
-  iDestruct "Hframe" as "(Hret & Hframe)".
-  rewrite bi.sep_emp; iApply (wp_seq with "[-N] [$N //]").
-  iApply wp_mono; last by iApply ("H" with "Hret Hframe").
-  iApply bi_entails_obj.
-  iIntros "H !>" (?) "N".
+  rewrite split_stackframe //; iDestruct "Hframe" as "(Hret & Hframe)".
+  rewrite embed_fupd; iModIntro.
+  iApply wpi_seq_assoc; iApply ("H" with "Hret Hframe [Hguard] N"); simpl.
+  iIntros "He !> N"; simpl.
   rewrite wp_unfold /wp_pre /=.
   iIntros (?????) "S".
-  iMod (wp_expr_app with "H N S") as (? He) "(N & S & Hret & Hframe & H)".
-  iStopProof; split => ?; monPred.unseal.
-  iIntros "(N & (Hσ & Hρ) & Hret & Hframe & (% & Hx) & H)".
-  destruct (make_stack _) eqn: Hk; iDestruct "Hρ" as "(Hρ & N')".
-  iDestruct (stack_ra.var_e with "[$Hx $Hρ]") as %?.
-  rewrite /stack_top /stack_level; monPred.unseal.
-  iDestruct "N" as "(N & ->)".
-  rewrite /stack_retainer /stack_level; monPred.unseal.
-  iDestruct "Hret" as (? [=]) "Hret"; subst; simpl in *.
-  iCombine "N N'" gives %->%excl_auth_agree_L.
-  destruct σ0; simpl in *; destruct k; try done.
-  iApply fupd_mask_intro; first set_solver; iIntros "Hclose"; iSplit.
-  { iPureIntro. eexists _, _, _, _; split; first done; split; first done; by econstructor. }
-  iIntros (??? (-> & -> & Hstep)) "?"; inv Hstep; simpl in *.
+  iMod (wp_expr_app with "He N S") as (? He) "(N & S & Hret & (% & %Hlens & Hframe) & Hpost)".
+  rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
+  iSplit.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done; by do 2 econstructor. }
+  iIntros ((?,?)(?,?)? (-> & -> & H)) "?"; inv H; simpl in *.
+  inv H6.
   eapply eval_expr_det in He; last done; subst.
-  iIntros "!> !> !>".
-  iDestruct "Hframe" as (??) "Hframe".
-  iPoseProof (monPred_in_entails with "[Hσ Hρ N N' Hret Hframe]") as "H'"; first apply (remove_frame (Build_state ρ0 m0 (ρ1 :: k0))).
-  { done. }
-  { monPred.unseal; iFrame.
-    iAssert (stack_retainer (Func func_params func_locals func_body func_ret) (S x1)) with "[Hret]" as "Hret".
-    { rewrite /stack_retainer /stack_level; monPred.unseal; by iFrame. }
-    iCombine "Hret Hframe" as "H".
-    rewrite -monPred_at_sep monPred_in_equiv; last by symmetry; apply split_stackframe; rewrite ?length_app.
-    monPred.unseal; iDestruct "H" as (?) "(_ & $)".
-    rewrite Hk; iFrame.
-    rewrite /stack_top /stack_level; monPred.unseal; by iFrame. }
-  monPred.unseal; iMod "H'" as "(S & Hstack)".
-  iPoseProof (monPred_in_entails with "[S Hstack Hx]") as "H'"; first apply var_update.
-  { monPred.unseal; iFrame. }
-  monPred.unseal; iMod "H'" as "(Hstack & Hx & $)".
-  iMod "Hclose"; iModIntro.
-  rewrite bi.sep_emp wp_unfold /wp_pre /=.
-  rewrite /stack_top; monPred.unseal; iDestruct "Hstack" as "($ & ?)".
-  by iApply "H".
+  rewrite -down1_sep down1_later.
+  iMod (remove_frame with "[$S $N Hret Hframe]") as "(S & N)".
+  { iCombine "Hret Hframe" as "H"; rewrite -split_stackframe //.
+    rewrite length_app //. }
+  iDestruct "Hpost" as "(Hx & Hpost)".
+  iAssert (⇓ |==> stack_match l ∗ x ↦v v ∗ ⎡state_ctx (<[x:=v]> σ1.1, σ0.2)⎤)%I
+    with "[S Hx N]" as "H'".
+  { iModIntro. iDestruct "Hx" as "[% ?]". iApply (var_update _ _ _ _ (_, _)); iFrame. }
+  rewrite down1_bupd; iMod "H'".
+  rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro.
+  iMod "Hclose"; rewrite embed_fupd; iModIntro.
+  iApply down1_obj_elim; iApply down1_mono; last first.
+  { iCombine "Hguard Hpost H'" as "H"; rewrite !down1_sep; iApply "H". }
+  iIntros "(Hguard & H & N & ? & $)".
+  rewrite bi.sep_emp.
+  iApply wpi_skip.
+  iSpecialize ("Hguard" with "[-N]").
+  { by iApply "H". }
+  iNext; by iApply "Hguard".
 Qed.
 
 Lemma wp_alloc E x Q : (∃ v0, x ↦v v0) ∗
   ▷ (∀ l, points_to_var x (LocV l) -∗ l ↦ NumV 0 -∗ Q) ⊢ wp E (Salloc x) Q.
 Proof.
-  iIntros "H" (?) "N".
+  iIntros "H %%% Hguard N".
   rewrite wp_unfold /wp_pre /=.
   iIntros (?????) "S".
   iDestruct "H" as "((% & Hx) & Hpost)".
   rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
-  iDestruct (var_e with "[$Hx $S $N]") as %He.
+  iDestruct (var_e with "[$Hx $S $N]") as %Hx.
   iSplit.
-  { iPureIntro. eexists _, _, _, _; split; first done; split; first done; apply alloc_fresh. }
-  iIntros (??? (-> & -> & H)) "?"; inv H.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done; constructor; apply alloc_fresh. }
+  iIntros ((?,?)(?,?)? (-> & -> & H)) "?"; inv H; simpl in *.
+  inv H6.
   rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro.
   iMod (var_update with "[$Hx $S $N]") as "(N & Hx & S)".
-  rewrite /state_ctx.
-  destruct (make_stack _) eqn: Hk.
-  iDestruct "S" as "(Hσ & Hρ & $)".
-  iMod (state_interp_alloc with "[$Hσ $Hρ]") as "($ & S)"; first done.
-  iMod "Hclose".
-  rewrite wp_unfold /wp_pre /= bi.sep_emp.
-  do 2 (rewrite embed_fupd; iModIntro); iExists _; iApply (stack_top_embed with "N").
-  by iApply ("Hpost" with "Hx").
+  iDestruct "S" as "(Hσ & % & Hρ & $)".
+  iMod (state_interp_alloc with "[$Hσ $Hρ]") as "(($ & $) & ?)"; first done.
+  iMod "Hclose"; rewrite embed_fupd; iModIntro.
+  rewrite bi.sep_emp.
+  iSpecialize ("Hguard" with "[-N]").
+  { by iApply ("Hpost" with "[$]"). }
+  iApply wpi_skip; iNext; by iApply "Hguard".
 Qed.
 
 Lemma wp_store E e1 e2 Q : wp_expr E e2 (λ v, wp_expr E e1 (λ v1, ∃ l v0, ⌜v1 = LocV l⌝ ∧
   l ↦ v0 ∗ ▷ (l ↦ v -∗ Q))) ⊢ wp E (Sstore e1 e2) Q.
 Proof.
-  iIntros "H" (?) "N".
+  iIntros "H %%% Hguard N".
   rewrite wp_unfold /wp_pre /=.
   iIntros (?????) "S".
   iMod (wp_expr_app with "H N S") as (? He2) "(N & S & H)".
   iMod (wp_expr_app with "H N S") as (? He1) "(N & S & % & % & -> & Hl & Hpost)".
   rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
-  rewrite /state_ctx.
-  destruct (make_stack _) eqn: Hk; iDestruct "S" as "(Hσ & Hρ & N')".
+  iDestruct "S" as "(Hσ & % & Hρ & ?)".
   iDestruct (state_interp_load with "[$Hσ $Hρ] Hl") as %Hl.
   iSplit.
-  { iPureIntro. eexists _, _, _, _; split; first done; split; first done; by econstructor. }
-  iIntros (??? (-> & -> & H)) "?"; inv H.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done; by do 2 econstructor. }
+  iIntros ((?,?)(?,?)? (-> & -> & H)) "?"; inv H; simpl in *.
+  inv H6.
   eapply eval_expr_det in He2; last done.
   eapply eval_expr_det in He1; last done; inv He1.
   rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro.
-  rewrite /= Hk.
   iMod (state_interp_store with "[$Hσ $Hρ] Hl") as "(($ & ?) & ?)"; iFrame.
-  iMod "Hclose".
-  rewrite wp_unfold /wp_pre /= bi.sep_emp.
-  do 2 (rewrite embed_fupd; iModIntro); iExists _; iApply (stack_top_embed with "N").
-  by iApply "Hpost".
+  iMod "Hclose"; rewrite embed_fupd; iModIntro.
+  rewrite bi.sep_emp.
+  iSpecialize ("Hguard" with "[-N]").
+  { by iApply "Hpost". }
+  iApply wpi_skip; iNext; by iApply "Hguard".
 Qed.
 
 Lemma wp_if E e s1 s2 Q : wp_expr E e (λ v, ∃ n, ⌜v = NumV n⌝ ∧
   ▷ wp E (if Z.eqb n 0 then s2 else s1) Q) ⊢ wp E (Sif e s1 s2) Q.
 Proof.
-  iIntros "H" (?) "N".
+  iIntros "H %%% Hguard N".
   rewrite wp_unfold /wp_pre /=.
   iIntros (?????) "S".
   iMod (wp_expr_app with "H N S") as (? He) "(N & S & % & -> & H)".
-  rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose"; iSplit.
-  { iPureIntro. eexists _, _, _, _; split; first done; split; first done; by econstructor. }
-  iIntros (??? (-> & -> & H)) "?"; inv H.
+  rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
+  iSplit.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done; by do 2 econstructor. }
+  iIntros ((?,?)(?,?)? (-> & -> & H)) "?"; inv H; simpl in *.
+  inv H6.
   eapply eval_expr_det in He; last done; inv He.
-  rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro; iFrame.
-  rewrite bi.sep_emp.
-  iMod "Hclose". rewrite embed_fupd; iModIntro. iApply ("H" with "N").
+  rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro.
+  iMod "Hclose" as "_".
+  iFrame; rewrite bi.sep_emp embed_fupd; iModIntro.
+  by iApply ("H" with "Hguard").
 Qed.
 
 Lemma wp_while E e s Q : wp_expr E e (λ v, ∃ n, ⌜v = NumV n⌝ ∧
   ▷ if Z.eqb n 0 then Q else wp E s (▷ wp E (Swhile e s) Q)) ⊢
   wp E (Swhile e s) Q.
 Proof.
-  iIntros "H" (l) "N".
+  iIntros "H %%% Hguard N".
   rewrite wp_unfold /wp_pre /=.
   iIntros (?????) "S".
   iMod (wp_expr_app with "H N S") as (? He) "(N & S & % & -> & H)".
   rewrite embed_fupd; iApply fupd_mask_intro; first set_solver; iIntros "Hclose".
-  destruct (Z.eqb n 0) eqn:Hn.
-  - iSplit.
-    { iPureIntro. eexists _, _, _, _; split; first done; split; first done; by constructor. }
-    iIntros (??? (-> & -> & H)) "?"; inv H.
-    eapply eval_expr_det in He; last done; inv He.
-    rewrite Hn; iFrame.
-    rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro; iFrame.
-    rewrite wp_unfold /wp_pre /= bi.sep_emp.
-    iMod "Hclose". do 2 (rewrite embed_fupd; iModIntro).
-    iExists _; by iApply (stack_top_embed with "N").
-  - iSplit.
-    { iPureIntro. eexists _, _, _, _; split; first done; split; first done; by constructor. }
-    iIntros (??? (-> & -> & H)) "?"; inv H.
-    eapply eval_expr_det in He; last done; inv He.
-    rewrite Hn; iFrame.
-    rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro; iFrame.
-    iMod "Hclose". rewrite embed_fupd; iModIntro.
-    rewrite bi.sep_emp.
-    by iApply (wp_seq with "H").
+  iSplit.
+  { iPureIntro. eexists _, (_,_), (_,_), _; split; first done; split; first done; by do 2 econstructor. }
+  iIntros ((?,?)(?,?)? (-> & -> & H)) "?"; inv H; simpl in *.
+  inv H6.
+  eapply eval_expr_det in He; last done; inv He.
+  rewrite embed_fupd; iModIntro; iNext; rewrite embed_fupd; iModIntro.
+  iMod "Hclose"; rewrite embed_fupd; iModIntro.
+  iFrame; rewrite bi.sep_emp.
+  destruct (Z.eqb_spec n 0).
+  - iSpecialize ("Hguard" with "[-N]"); first done.
+    iApply wpi_skip; iNext; by iApply "Hguard".
+  - rewrite wp_seq /wp {3}/wp_sk.
+    iApply ("H" with "Hguard N").
 Qed.
 
 End wp.
@@ -516,28 +495,119 @@ Class impGpreS Σ :=
   { impGpreS_gen_heapGS :: gen_heapGpreS loc val Σ;
     impGpreS_envGpreS :: inG Σ (@envR val);
     impGpreS_invGpreS :: invGpreS Σ;
-    impGpreS_stackGpreS :: inG Σ (excl_authR nat)
+    impGpreS_stackGpreS :: inG Σ (excl_authR stack)
   }.
 
-Lemma wp_adequacy hlc Σ `{!impGpreS Σ} F (s : stmt) σ φ :
-  (∀ `{!impGS hlc Σ}, ⊢ |={⊤}=> wp F ⊤ s (⌜φ⌝)) →
-  adequate(Λ := imp_lang F) NotStuck s (Build_state ∅ σ []) (λ _ _, φ).
+Context (F : func_env).
+Notation erased_step := (erased_step(Λ := imp_lang F)).
+
+(* adjust for the fact that s ;; skip is not exactly s *)
+Lemma rtc_seq s1 s2 k σ s1' k' t2 σ' : rtc erased_step ([(s1, k)], σ) ((s1', k') :: t2, σ') →
+  rtc erased_step ([(Sseq s1 s2, k)], σ) ((Sseq s1' s2, k') :: t2, σ').
 Proof.
-  intros; eapply (wp_adequacy_gen hlc); first apply _.
+  remember (_, σ) as c1; remember (_, σ') as c2.
+  intros H.
+  generalize dependent s1; generalize dependent k; generalize dependent σ; induction H; intros; subst.
+  - inv Heqc1. constructor.
+  - destruct H as (? & H); inv H.
+    destruct t1, e2; inv H1; last by destruct t1.
+    destruct H3 as (-> & -> & Hstep).
+    econstructor; last by apply IHrtc.
+    econstructor.
+    eapply step_atomic with (t1 := []); eauto.
+    split; first done; split; first done.
+    by constructor.
+Qed.
+
+Lemma rtc_seq_inv s1 s2 k σ v σ' : rtc erased_step ([(Sseq s1 s2, k)], σ) ([of_val v], σ') →
+  ∃ k'' σ'', rtc erased_step ([(s1, k)], σ) ([(Sskip, k'')], σ'') ∧ rtc erased_step ([(s2, k'')], σ'') ([of_val v], σ').
+Proof.
+  remember (_, σ) as c1; remember (_, σ') as c2.
+  intros H.
+  generalize dependent s1; generalize dependent k; generalize dependent σ; induction H; intros; subst.
+  { inv Heqc1. }
+  inv H.
+  inv H1.
+  destruct t1, e2; inv H; last by destruct t1.
+  destruct H3 as (-> & -> & Hstep); simpl in *; inv Hstep.
+  - edestruct IHrtc as (? & ? & ? & ?); [done..|].
+    eexists _, _; split; last done.
+    econstructor; eauto.
+    econstructor.
+    eapply step_atomic with (t1 := []); by eauto.
+  - eexists _, _; split; last done.
+    destruct σ1, σ2; simpl in *; subst; constructor.
+Qed.
+
+Corollary seq_not_stuck s k σ : s ≠ Sskip → (not_stuck(Λ := imp_lang F)) (Sseq s Sskip, k) σ → not_stuck (s, k) σ.
+Proof.
+  intros Hs [(? & ?) | ?]; first done.
+  destruct H as (? & (?, ?) & ? & ? & ? & ? & Hstep).
+  simpl in *; inv Hstep.
+  right; eexists _, (_, _), _, _; done.
+Qed.
+
+Lemma rtc_single s1 t2 σ1 σ2 : rtc erased_step ([s1], σ1) (t2, σ2) → ∃ s2, t2 = [s2].
+Proof.
+  remember (_, σ1) as c1; remember (_, σ2) as c2.
+  intros; generalize dependent s1; generalize dependent σ1; induction H; intros; subst.
+  - inv Heqc1; eauto.
+  - inv H.
+    inv H1.
+    destruct t1; inv H; last by destruct t1.
+    destruct H3 as (-> & -> & Hstep).
+    eapply IHrtc; simpl; eauto.
+Qed.
+
+Lemma adequate_skip stuckness s k t P :
+  adequate(Λ := imp_lang F) stuckness (Sseq s Sskip, k) t P →
+  adequate(Λ := imp_lang F) stuckness (s, k) t P.
+Proof.
+  intros [??]; split.
+  - intros; eapply adequate_result, rtc_r.
+    + apply rtc_seq.
+      destruct v2; apply H.
+    + econstructor.
+      eapply step_atomic with (t1 := []); eauto.
+      split; first done; split; first done.
+      constructor.
+  - intros ???? Hsteps He2.
+    edestruct rtc_single as ((s', k') & ?); first done; subst.
+    apply list_elem_of_singleton in He2 as ->.
+    destruct (decide (s' = Sskip)).
+    + subst; eapply adequate_not_stuck; eauto.
+      eapply rtc_r; first apply rtc_seq, Hsteps.
+      econstructor.
+      eapply step_atomic with (t1 := [])(e2 := (_, _)); eauto.
+      split; first done; split; first done. simpl; apply SeqS2.
+      { constructor. }
+    + eapply rtc_seq, adequate_not_stuck in Hsteps; [|done|constructor].
+      by apply seq_not_stuck.
+Qed.
+
+Lemma wp_adequacy hlc Σ `{!impGpreS Σ} (s : stmt) σ φ :
+  (∀ `{!impGS hlc Σ}, ⊢ |={⊤}=> wp F ⊤ s (⌜φ⌝)) →
+  adequate(Λ := imp_lang F) NotStuck (s, []) (∅, σ) (λ _ _, φ).
+Proof.
+  intros; apply adequate_skip; eapply (wp_adequacy_gen hlc); first apply _.
   intros; iIntros.
   iMod (gen_heap_init σ) as (?) "[Hh _]".
   iMod (env_init ∅) as (?) "(He & _)".
-  iMod (own_alloc(A := excl_authR nat)) as (?) "H"; first apply (excl_auth_valid O); iDestruct "H" as "(? & N)".
+  iMod (own_alloc(A := excl_authR stack)) as (?) "H"; first apply (excl_auth_valid []); iDestruct "H" as "(? & N)".
   set HI := Build_impGS _ _ _ _ _ _ γ.
   iExists (λ σ _, state_ctx σ), (λ _, True%I).
-  rewrite /state_ctx /=; iFrame.
   iPoseProof (monPred_in_entails _ _ (H _) O with "[]") as "Hwp"; clear H;
     monPred.unseal; first done.
   iMod "Hwp" as "Hwp".
-  rewrite /wp /stack_top /stack_level; monPred.unseal.
-  iSpecialize ("Hwp" with "[//] [$N //]").
-  iApply (wp_wand with "Hwp").
-  iIntros "!> % (% & _ & $)".
+  rewrite /wp /wp_sk /stack_match /stack_level; monPred.unseal.
+  iSpecialize ("Hwp" $! [] Sskip ⌜φ⌝%I with "[//] [] [//] [N]").
+  { iIntros (???) "!> %% (? & %)".
+    rewrite wp_unfold /wp_pre /=; iFrame.
+    by monPred.unseal. }
+  { by iFrame. }
+  iFrame; iApply (wp_wand with "Hwp").
+  iIntros "!> % (% & _ & ?)".
+  by monPred.unseal.
 Qed.
 
 End adequacy.

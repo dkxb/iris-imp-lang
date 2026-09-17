@@ -148,3 +148,12 @@ Proof.
   apply (not_elem_of_dom (D := gset loc)).
   by apply fresh_locs_fresh.
 Qed.
+
+Lemma seq_assoc_inv F s1 s2 s3 s' σ σ' :
+  step F (Sseq (Sseq s1 s2) s3) σ s' σ' →
+  (s1 = Sskip ∧ s' = Sseq s2 s3 ∧ σ' = σ) ∨
+  (∃ s1', step F s1 σ s1' σ' ∧ s' = Sseq (Sseq s1' s2) s3).
+Proof.
+  inversion 1; subst.
+  inv H6; eauto.
+Qed.
